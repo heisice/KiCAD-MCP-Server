@@ -20,13 +20,50 @@ from typing import Any, Dict, Iterable, List, Optional
 
 logger = logging.getLogger("kicad_interface")
 
-# Default Freerouting JAR location
-DEFAULT_FREEROUTING_JAR = os.environ.get(
-    "FREEROUTING_JAR",
-    os.path.join(os.path.expanduser("~"), ".kicad-mcp", "freerouting.jar"),
-)
+_DEFAULT_JAR_FALLBACK = os.path.join(os.path.expanduser("~"), ".kicad-mcp", "freerouting.jar")
 
 DOCKER_IMAGE = "eclipse-temurin:21-jre"
+
+
+def _default_jar() -> str:
+    """The trusted default JAR location, overridable via FREEROUTING_JAR.
+
+    Read at call time (not import time) so the env var can be set by the
+    local user — and by tests — after this module is imported.
+    """
+    return os.environ.get("FREEROUTING_JAR", _DEFAULT_JAR_FALLBACK)
+
+
+# Kept for backward compatibility with callers importing the constant.
+DEFAULT_FREEROUTING_JAR = _default_jar()
+
+
+def _trusted_jar_path(requested: Optional[str]) -> str:
+    """Resolve the Freerouting JAR path, confined to the trusted directory.
+
+    The executable Freerouting runs is a code-execution sink, so the JAR is
+    pinned to the directory of the trusted default (``~/.kicad-mcp`` or the
+    ``FREEROUTING_JAR`` env location, both set by the local user — never by
+    tool input). A ``requested`` path (untrusted tool input) is honoured only
+    when it resolves into that directory; otherwise the default is used. This
+    removes the arbitrary ``java -jar <any path>`` code-execution primitive.
+    """
+    default = _default_jar()
+    if not requested:
+        return default
+
+    trusted_dir = os.path.dirname(os.path.abspath(default))
+    resolved = os.path.abspath(os.path.expanduser(str(requested)))
+    if os.path.dirname(resolved) == trusted_dir:
+        return resolved
+
+    logger.warning(
+        "Ignoring freeroutingJar %r outside trusted dir %s; using default %s",
+        requested,
+        trusted_dir,
+        default,
+    )
+    return default
 
 # Default schedule of `-mp` (max passes) values used when ``attempts`` > 1.
 # Cycles through a range that empirically produces enough variation between
@@ -298,7 +335,7 @@ class FreeroutingCommands:
                 "errorDetails": ("Provide boardPath or open a project first"),
             }
 
-        jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
+        jar_path = _trusted_jar_path(params.get("freeroutingJar"))
         timeout = params.get("timeout", 300)
         passes = params.get("maxPasses", 20)
 
@@ -703,7 +740,7 @@ class FreeroutingCommands:
 
     def check_freerouting(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Check if Freerouting and Java/Docker are available."""
-        jar_path = params.get("freeroutingJar", DEFAULT_FREEROUTING_JAR)
+        jar_path = _trusted_jar_path(params.get("freeroutingJar"))
 
         # Check local Java
         java_exe = _find_java()

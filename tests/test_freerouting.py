@@ -34,6 +34,17 @@ pcbnew_mock = sys.modules["pcbnew"]
 
 
 @pytest.fixture(autouse=True)
+def _trust_tmp_jar_dir(tmp_path: Any, monkeypatch: Any) -> None:
+    """Treat tmp_path as the trusted Freerouting JAR directory.
+
+    The JAR path is now confined to the trusted directory (see
+    ``_trusted_jar_path``); these tests pass a tmp jar via ``freeroutingJar``,
+    so point the trusted dir at tmp_path to exercise the real flow.
+    """
+    monkeypatch.setenv("FREEROUTING_JAR", str(tmp_path / "freerouting.jar"))
+
+
+@pytest.fixture(autouse=True)
 def reset_pcbnew_mock() -> Any:
     """Reset pcbnew mock before each test."""
     pcbnew_mock.reset_mock()

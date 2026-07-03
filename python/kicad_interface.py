@@ -183,6 +183,7 @@ if utils_dir not in sys.path:
     sys.path.insert(0, utils_dir)
 
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
+from utils.path_security import UnsafePathError, safe_path
 
 # Import platform helper and add KiCAD paths
 from utils.platform_helper import PlatformHelper
@@ -2193,6 +2194,10 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {"success": False, "message": "schematicPath is required"}
             if not output_path:
                 return {"success": False, "message": "outputPath is required"}
+            try:
+                output_path = safe_path(output_path)
+            except UnsafePathError as e:
+                return {"success": False, "message": f"Refused unsafe outputPath: {e}"}
             if not os.path.exists(schematic_path):
                 return {"success": False, "message": f"Schematic not found: {schematic_path}"}
 
@@ -5673,6 +5678,12 @@ def main() -> None:
                     else:
                         # Handle command
                         response = interface.handle_command(command, params)
+
+                    # Echo the request id so the TS host can match this
+                    # response to its request and drop stale/late replies.
+                    req_id = command_data.get("_id")
+                    if req_id is not None and isinstance(response, dict):
+                        response["_id"] = req_id
 
                 # Send response via the clean fd (immune to pcbnew stdout noise)
                 logger.debug(f"Sending response: {response}")

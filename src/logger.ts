@@ -90,7 +90,7 @@ class Logger {
    * @param message Message to log
    */
   warn(message: string): void {
-    if (["error", "warn", "info", "debug"].includes(this.logLevel)) {
+    if (["warn", "info", "debug"].includes(this.logLevel)) {
       this.log("warn", message);
     }
   }

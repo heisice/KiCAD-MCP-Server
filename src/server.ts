@@ -4,8 +4,7 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import express from "express";
-import { spawn, exec, execSync, ChildProcess } from "child_process";
+import { spawn, execFile, execSync, ChildProcess } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { logger } from "./logger.js";
@@ -230,7 +229,11 @@ export class KiCADMcpServer {
   }> = [];
   private processingRequest = false;
   private responseBuffer: string = "";
+  /** Monotonic id stamped on each request so a late response from a
+   *  timed-out command cannot be mis-attributed to the next request. */
+  private nextRequestId = 1;
   private currentRequestHandler: {
+    id: number;
     resolve: Function;
     reject: Function;
     timeoutHandle: NodeJS.Timeout;
@@ -359,8 +362,9 @@ export class KiCADMcpServer {
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            `"${pythonExe}" --version`,
+          execFile(
+            pythonExe,
+            ["--version"],
             {
               timeout: 3000,
               env: { ...process.env },
@@ -407,15 +411,14 @@ export class KiCADMcpServer {
     if (pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
       logger.info("Validating pcbnew module access...");
 
-      const testCommand = `"${pythonExe}" -c "import pcbnew; print('OK')"`;
-
       try {
         const { stdout, stderr } = await new Promise<{
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            testCommand,
+          execFile(
+            pythonExe,
+            ["-c", "import pcbnew; print('OK')"],
             {
               timeout: 5000,
               env: { ...process.env },
@@ -526,6 +529,9 @@ export class KiCADMcpServer {
       this.pythonProcess.on("exit", (code, signal) => {
         logger.warn(`Python process exited with code ${code} and signal ${signal}`);
         this.pythonProcess = null;
+        this.failPendingRequests(
+          new Error(`Python process exited (code ${code}, signal ${signal})`),
+        );
       });
 
       // Listen for process errors
@@ -617,13 +623,46 @@ export class KiCADMcpServer {
   async stop(): Promise<void> {
     logger.info("Stopping KiCAD MCP server...");
 
-    // Kill the Python process if it's running
+    // Kill the Python process if it's running. wxApp init can leave the
+    // process unresponsive to SIGTERM, so escalate to SIGKILL if it does
+    // not exit promptly to avoid orphaned processes.
     if (this.pythonProcess) {
-      this.pythonProcess.kill();
+      const proc = this.pythonProcess;
       this.pythonProcess = null;
+      proc.kill("SIGTERM");
+      const killTimer = setTimeout(() => {
+        // exitCode/signalCode stay null while the process is still alive
+        // (proc.killed only reports that a signal was *sent*, not that the
+        // process died — so it cannot gate the SIGKILL escalation).
+        if (proc.exitCode === null && proc.signalCode === null) {
+          logger.warn("Python process did not exit after SIGTERM; sending SIGKILL");
+          proc.kill("SIGKILL");
+        }
+      }, 3000);
+      proc.once("exit", () => clearTimeout(killTimer));
     }
+    this.failPendingRequests(new Error("Server stopped"));
 
     logger.info("KiCAD MCP server stopped");
+  }
+
+  /**
+   * Reject the in-flight request and everything queued behind it. Called
+   * when the Python process dies so callers fail fast instead of hanging
+   * until their (up to 10-minute) timeout fires.
+   */
+  private failPendingRequests(error: Error): void {
+    if (this.currentRequestHandler) {
+      clearTimeout(this.currentRequestHandler.timeoutHandle);
+      this.currentRequestHandler.reject(error);
+      this.currentRequestHandler = null;
+    }
+    const queued = this.requestQueue.splice(0, this.requestQueue.length);
+    for (const { reject } of queued) {
+      reject(error);
+    }
+    this.processingRequest = false;
+    this.responseBuffer = "";
   }
 
   /**
@@ -677,9 +716,11 @@ export class KiCADMcpServer {
       }, timeoutMs);
 
       // Use the existing request infrastructure to avoid race conditions
-      // with the persistent stdout handler.
+      // with the persistent stdout handler. id 0 is reserved for warm-up;
+      // its request carries no _id so the id check is skipped on response.
       this.processingRequest = true;
       this.currentRequestHandler = {
+        id: 0,
         resolve: (result: any) => {
           clearTimeout(timeoutHandle);
           this.processingRequest = false;
@@ -855,7 +896,21 @@ export class KiCADMcpServer {
       }
     }
 
-    // If we get here, we have a valid JSON response
+    // If we get here, we have a valid JSON response.
+    // Discard a stale response whose echoed _id does not match the request
+    // currently awaiting a reply (e.g. a late reply from a timed-out command).
+    if (
+      result &&
+      typeof result._id === "number" &&
+      result._id !== this.currentRequestHandler.id
+    ) {
+      logger.warn(
+        `Discarding stale response _id=${result._id} (awaiting _id=${this.currentRequestHandler.id})`,
+      );
+      this.responseBuffer = "";
+      return;
+    }
+
     logger.debug(`Completed KiCAD command with result: ${result.success ? "success" : "failure"}`);
 
     // Clear the timeout since we got a response
@@ -896,8 +951,11 @@ export class KiCADMcpServer {
     try {
       logger.debug(`Processing KiCAD command: ${request.command}`);
 
-      // Format the command and parameters as JSON
-      const requestStr = JSON.stringify(request);
+      // Stamp a monotonic id so the Python side echoes it back; a late
+      // response from a previously timed-out command carries the old id
+      // and is discarded instead of resolving this request.
+      const requestId = this.nextRequestId++;
+      const requestStr = JSON.stringify({ ...request, _id: requestId });
 
       // Clear response buffer for new request
       this.responseBuffer = "";
@@ -921,7 +979,7 @@ export class KiCADMcpServer {
       }, timeoutDuration);
 
       // Store the current request handler
-      this.currentRequestHandler = { resolve, reject, timeoutHandle };
+      this.currentRequestHandler = { id: requestId, resolve, reject, timeoutHandle };
 
       // Write the request to the Python process
       logger.debug(`Sending request: ${requestStr}`);

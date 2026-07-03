@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from utils.path_security import UnsafePathError, safe_path
+
 logger = logging.getLogger("kicad_interface")
 
 LCSC_DATASHEET_URL = "https://www.lcsc.com/datasheet/{lcsc}.pdf"
@@ -137,8 +139,9 @@ class DatasheetManager:
                 "details": [{"reference": "...", "lcsc": "...", "url": "..."}]
             }
         """
-        schematic_path = Path(schematic_path)
-        if not schematic_path.exists():
+        try:
+            schematic_path = Path(safe_path(schematic_path, must_exist=True))
+        except UnsafePathError:
             return {
                 "success": False,
                 "message": f"Schematic not found: {schematic_path}",
