@@ -23,6 +23,17 @@ from commands import freerouting as fr_mod  # noqa: E402
 from commands.freerouting import FreeroutingCommands  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _trust_tmp_jar_dir(tmp_path, monkeypatch):
+    """Treat tmp_path as the trusted Freerouting JAR directory.
+
+    The JAR path is now confined to the trusted directory (see
+    ``_trusted_jar_path``); these tests pass a tmp jar via ``freeroutingJar``,
+    so point the trusted dir at tmp_path to exercise the real flow.
+    """
+    monkeypatch.setenv("FREEROUTING_JAR", str(tmp_path / "freerouting.jar"))
+
+
 # Synthetic SES text: a `(net ...` section with N (wire ...) inside ->
 # scores as N nets, N segments (matching the scorer's expectations).
 def _make_ses(num_nets, segs_per_net=2):

@@ -81,28 +81,30 @@ function setupGracefulShutdown(server: KiCADMcpServer) {
     await shutdownServer(server);
   });
 
-  // Handle uncaught exceptions
+  // Handle uncaught exceptions — this is a crash, exit non-zero so the
+  // supervisor/client sees a failure rather than a clean shutdown.
   process.on("uncaughtException", async (error) => {
     logger.error(`Uncaught exception: ${error}`);
-    await shutdownServer(server);
+    await shutdownServer(server, 1);
   });
 
-  // Handle unhandled promise rejections
+  // Handle unhandled promise rejections — also a crash path.
   process.on("unhandledRejection", async (reason) => {
     logger.error(`Unhandled promise rejection: ${reason}`);
-    await shutdownServer(server);
+    await shutdownServer(server, 1);
   });
 }
 
 /**
  * Shut down the server and exit
+ * @param exitCode Process exit code (0 for clean shutdown, non-zero on crash)
  */
-async function shutdownServer(server: KiCADMcpServer) {
+async function shutdownServer(server: KiCADMcpServer, exitCode = 0) {
   try {
     logger.info("Shutting down KiCAD MCP server...");
     await server.stop();
     logger.info("Server shutdown complete. Exiting...");
-    process.exit(0);
+    process.exit(exitCode);
   } catch (error) {
     logger.error(`Error during shutdown: ${error}`);
     process.exit(1);
